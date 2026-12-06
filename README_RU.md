@@ -41,6 +41,8 @@ Python 3.11 или новее. Для Linux-захвата нужны tcpdump, G
 
 ## Быстрый старт
 
+См. [пошаговое развёртывание на Windows и Linux](docs/deployment_RU.md) с фоновым захватом и сравнением DIRECT/VPN.
+
 Скопируйте `config/config.example.json` в `config/config.json`, укажите разрешённый адрес целевого сервера и проверьте настройки.
 
 ```text

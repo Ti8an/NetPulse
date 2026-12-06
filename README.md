@@ -42,6 +42,8 @@ Clone or extract the source. Run the scripts from the checkout using the paths b
 
 ## Quick Start
 
+Follow the [Windows and Linux deployment guide](docs/deployment.md) for a complete DIRECT/VPN walkthrough.
+
 Validate the example and copy it to `config/config.json`. Replace the documentation target with a system you are authorized to diagnose.
 
 ```text
