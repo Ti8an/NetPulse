@@ -1,0 +1,19 @@
+{
+  "network": {
+    "target": "203.0.113.10",
+    "tcp_ports": [22, 443, 8443],
+    "timeout_ms": 2500,
+    "attempts": 2,
+    "interval_seconds": 0
+  },
+  "server": {
+    "allowed_clients": [],
+    "capture_seconds": 180
+  },
+  "capture": {
+    "interface": "any",
+    "snaplen": 96,
+    "max_file_size_mb": 16
+  },
+  "output_directory": "results"
+}

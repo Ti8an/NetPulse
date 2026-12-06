@@ -1,0 +1,52 @@
+name: NetPulse CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check Python syntax
+        run: python -m compileall -q core server tests scripts compare.py
+      - name: Check example configuration
+        run: python core/netpulse/config.py --config config/config.example.json
+      - name: Run unit tests
+        run: python -m unittest discover -s tests/unit -v
+      - name: Run integration tests
+        run: python -m unittest discover -s tests/integration -v
+      - name: Check repository hygiene and scan for secrets
+        run: python scripts/check_repository.py --history
+      - name: Bash syntax and ShellCheck
+        if: runner.os == 'Linux'
+        run: |
+          bash -n linux.sh
+          bash -n server/linux/linux.sh
+          shellcheck linux.sh server/linux/linux.sh
+      - name: PowerShell 5.1 parser and PSScriptAnalyzer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'client/windows/windows.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors) { $errors | Out-String | Write-Error }
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -ErrorAction Stop
+          Invoke-ScriptAnalyzer -Path client/windows -Recurse -EnableExit

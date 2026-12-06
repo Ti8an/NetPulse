@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "network": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "maxLength": 253
+        },
+        "tcp_ports": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 15000
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "target",
+        "tcp_ports",
+        "timeout_ms",
+        "attempts",
+        "interval_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "allowed_clients": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "minItems": 0,
+          "maxItems": 1,
+          "uniqueItems": true
+        },
+        "capture_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4500
+        }
+      },
+      "required": [
+        "allowed_clients",
+        "capture_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "capture": {
+      "type": "object",
+      "properties": {
+        "interface": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "snaplen": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 256
+        },
+        "max_file_size_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        }
+      },
+      "required": [
+        "interface",
+        "snaplen",
+        "max_file_size_mb"
+      ],
+      "additionalProperties": false
+    },
+    "output_directory": {
+      "type": "string",
+      "maxLength": 512
+    }
+  },
+  "required": [
+    "network",
+    "server",
+    "capture",
+    "output_directory"
+  ],
+  "additionalProperties": false
+}
