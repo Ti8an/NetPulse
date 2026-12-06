@@ -1,0 +1,13 @@
+.idea/
+client-20*/
+server-20*/
+results/
+captures/
+*.pcap
+*.pcapng
+*.etl
+*.log
+/config/config.json
+.env
+*.ovpn
+*.key
