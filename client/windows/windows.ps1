@@ -3,7 +3,7 @@
  [ValidateRange(500,15000)][int]$TimeoutMs=2500,
  [ValidateRange(1,100)][int]$Attempts=2, [switch]$All,
  [ValidateRange(0,65535)][int]$UdpEchoPort=0, [string]$EchoToken,
- [switch]$SkipGeo, [switch]$Geo,
+ [switch]$SkipGeo, [switch]$Geo, [switch]$ConfirmUdpEcho,
  [ValidateSet('DIRECT','VPN','UNSPECIFIED')][string]$Mode='UNSPECIFIED',
  [ValidateRange(0,3600)][int]$IntervalSeconds=0,
  [string]$Config, [string]$OutputDirectory,
@@ -37,10 +37,19 @@ if([Net.IPAddress]::TryParse($Target,[ref]$literal) -and $literal.ToString() -ma
 }
 $portList=@($Ports.Split(',') | ForEach-Object { $n=0; if(![int]::TryParse($_.Trim(),[ref]$n) -or $n -lt 1 -or $n -gt 65535){throw "Invalid port: $_"}; $n } | Sort-Object -Unique)
 if($portList.Count -gt 128){throw 'Use at most 128 distinct TCP ports'}
+if($UdpEchoPort -and !$ConfirmUdpEcho){throw 'Use -ConfirmUdpEcho to authorize the experimental UDP check'}
 if($UdpEchoPort -and $EchoToken -notmatch '^[A-Za-z0-9_-]{16,64}$'){throw 'UDP echo requires a 16-64 character alphanumeric token (also _ or -)'}
-$session='client-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+$PID
+$session='client-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N')
 $out=Join-Path $OutputDirectory $session
-[void][IO.Directory]::CreateDirectory($out)
+[void][IO.Directory]::CreateDirectory($OutputDirectory)
+$access=[Security.AccessControl.DirectorySecurity]::new()
+$access.SetAccessRuleProtection($true,$false)
+$account=[Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+ $rule=[Security.AccessControl.FileSystemAccessRule]::new($account.User,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+ $access.AddAccessRule($rule)
+} finally {$account.Dispose()}
+[void][IO.Directory]::CreateDirectory($out,$access)
 $logPath=Join-Path $out 'client.txt'
 $levels=@{DEBUG=0;INFO=1;WARNING=2;ERROR=3;CRITICAL=4}
 $rows=New-Object 'System.Collections.Generic.List[object]'
@@ -83,33 +92,58 @@ function Connect-Bounded($s,$ip,$port){
 function Classify($e){
  $x=$e; while($x){if($x -is [TimeoutException]){return 'TIMEOUT'}; if($x -is [Net.Sockets.SocketException]){switch($x.SocketErrorCode.ToString()){'ConnectionRefused'{return 'REFUSED'} 'ConnectionReset'{return 'RESET'} 'TimedOut'{return 'TIMEOUT'} 'WouldBlock'{return 'TIMEOUT'} 'AccessDenied'{return 'ACCESS_DENIED'} 'NetworkUnreachable'{return 'UNREACHABLE'} 'HostUnreachable'{return 'UNREACHABLE'} 'AddressNotAvailable'{return 'LOCAL_ADDRESS_ERROR'} default{return ('SOCKET_'+$x.SocketErrorCode)}}}; $x=$x.InnerException}; return 'ERROR'
 }
+function Resolve-Target($hostname){
+ $pending=[Net.Dns]::GetHostAddressesAsync($hostname)
+ if(!$pending.Wait($TimeoutMs)){throw 'DNS resolution deadline reached'}
+ $pending.GetAwaiter().GetResult()
+}
 function Get-Geo($path){
  $name='ipinfo.io'; $family=([Net.IPAddress]::Parse($path.IPAddress)).AddressFamily
- $s=$null;$net=$null;$tls=$null;$reader=$null
+ $s=$null;$net=$null;$tls=$null
  try {
-  $ips=@([Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq $family)
-  if(!$ips.Count){throw 'No DNS address for this family'}
+  $ips=@(Resolve-Target $name | Where-Object AddressFamily -eq $family)
+  if(!$ips.Count -or $ips.Count -gt 8){throw 'Expected 1..8 Geo DNS addresses for the selected family'}
   $last=''; foreach($ip in $ips){
    try{$s=New-BoundSocket $path TCP; Connect-Bounded $s $ip 443; break}catch{$last="$_";if($s){$s.Dispose()};$s=$null}
   }
   if(!$s){throw "Geo connect failed: $last"}
   $net=[Net.Sockets.NetworkStream]::new($s,$false);$net.ReadTimeout=8000;$net.WriteTimeout=8000
-  $tls=[Net.Security.SslStream]::new($net,$false);$tls.AuthenticateAsClient($name)
+  $tls=[Net.Security.SslStream]::new($net,$false)
+  $handshake=$tls.BeginAuthenticateAsClient($name,$null,$null)
+  try {
+   if(!$handshake.AsyncWaitHandle.WaitOne(8000)){throw 'Geo TLS handshake deadline reached'}
+   $tls.EndAuthenticateAsClient($handshake)
+  } finally {$handshake.AsyncWaitHandle.Close()}
   $request="GET /json HTTP/1.0`r`nHost: $name`r`nUser-Agent: NetPulse/$version`r`nAccept: application/json`r`nConnection: close`r`n`r`n"
   $bytes=[Text.Encoding]::ASCII.GetBytes($request);$tls.Write($bytes,0,$bytes.Length);$tls.Flush()
-  $reader=[IO.StreamReader]::new($tls,[Text.Encoding]::UTF8);$status=$reader.ReadLine(); if($status -notmatch '^HTTP/\S+ 200\b'){throw "Geo HTTP: $status"}
-  while($null -ne ($line=$reader.ReadLine()) -and $line -ne ''){if($line -match '^Transfer-Encoding:\s*chunked'){throw 'Unexpected chunked HTTP/1.0 response'}}
-  # HTTP/1.0 connection-close framing; limit response size.
-  $buf=New-Object char[] 4096; $sb=New-Object Text.StringBuilder
-  while(($n=$reader.Read($buf,0,$buf.Length)) -gt 0){[void]$sb.Append($buf,0,$n);if($sb.Length -gt 65536){throw 'Geo body too large'}}
-  $j=$sb.ToString() | ConvertFrom-Json; $parsed=[Net.IPAddress]::Parse([string]$j.ip)
+  $buf=New-Object byte[] 4096
+  $body=[IO.MemoryStream]::new()
+  try {
+   $timer=[Diagnostics.Stopwatch]::StartNew()
+   while($true){
+    $remaining=8000-[int]$timer.ElapsedMilliseconds
+    if($remaining -le 0){throw 'Geo response deadline reached'}
+    $pending=$tls.ReadAsync($buf,0,$buf.Length)
+    if(!$pending.Wait($remaining)){throw 'Geo response deadline reached'}
+    $n=$pending.GetAwaiter().GetResult()
+    if($n -eq 0){break}
+    if($body.Length+$n -gt 65536){throw 'Geo response exceeds size limit'}
+    $body.Write($buf,0,$n)
+   }
+   $raw=[Text.Encoding]::UTF8.GetString($body.ToArray())
+  } finally {$body.Dispose()}
+  $parts=$raw -split "\r\n\r\n",2
+  if($parts.Count -ne 2 -or $parts[0] -notmatch '^HTTP/\S+ 200\b' -or
+     $parts[0] -match '(?im)^Transfer-Encoding:'){throw 'Unsupported Geo HTTP response'}
+  $j=$parts[1] | ConvertFrom-Json
+  $parsed=[Net.IPAddress]::Parse([string]$j.ip)
   if($parsed.AddressFamily -ne $family){throw 'Geo returned unexpected IP family'}
   $country=[string]$j.country
   if($country -match '^[A-Za-z]{2}$'){
    try{$country=[Globalization.RegionInfo]::new($country).EnglishName}catch{Say 'Unknown region code in GeoIP response' 'DEBUG'}
   }
   return [pscustomobject]@{PublicIP=$parsed.ToString();Country=$country;Org=$j.org;Status='OK';Peer=$s.RemoteEndPoint.ToString()}
- }catch{return [pscustomobject]@{PublicIP='';Country='';Org='';Status="ERROR: $_";Peer=''}}finally{if($reader){$reader.Dispose()};if($tls){$tls.Dispose()};if($net){$net.Dispose()};if($s){$s.Dispose()}}
+ }catch{return [pscustomobject]@{PublicIP='';Country='';Org='';Status="ERROR: $_";Peer=''}}finally{if($tls){$tls.Dispose()};if($net){$net.Dispose()};if($s){$s.Dispose()}}
 }
 function Probe($path,$ip,$port,$kind,$geo,$attempt){
  $s=$null;$local='';$detail='';$status='ERROR';$phase='BIND';$stamp=[DateTime]::UtcNow.ToString('o');$sw=[Diagnostics.Stopwatch]::StartNew()
@@ -131,7 +165,7 @@ try{
  Section 'Route table (default compartment)' {Get-NetRoute | Sort-Object AddressFamily,InterfaceIndex,DestinationPrefix | Format-Table InterfaceIndex,DestinationPrefix,NextHop,RouteMetric,InterfaceMetric -AutoSize}
  Section 'DNS servers' {Get-DnsClientServerAddress | Format-Table InterfaceAlias,AddressFamily,ServerAddresses -AutoSize}
  Section 'DNS policy' {Get-DnsClientNrptPolicy -Effective | Format-List}
- Section 'WinHTTP proxy' {netsh winhttp show proxy}
+ Section 'WinHTTP proxy' {'Inspect the system WinHTTP proxy separately using netsh winhttp show proxy.'}
  Section 'User proxy' {Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | Select-Object ProxyEnable,@{Name='ProxyConfigured';Expression={[bool]$_.ProxyServer}},@{Name='PacConfigured';Expression={[bool]$_.AutoConfigURL}} | Format-List; Get-ChildItem Env: | Where-Object Name -match '^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$' | Select-Object Name}
  Section 'Windows Firewall profiles' {Get-NetFirewallProfile | Format-Table Name,Enabled,DefaultInboundAction,DefaultOutboundAction -AutoSize}
  Section 'Enabled outbound block rules' {Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Outbound -Action Block | Select-Object DisplayName,Profile,PolicyStoreSource | Format-Table -AutoSize}
@@ -143,8 +177,14 @@ try{
  Say 'Candidate paths (not proof of Internet access):'
  for($i=0;$i -lt $paths.Count;$i++){ $p=$paths[$i];$r=@($routes | Where-Object {$_.InterfaceIndex -eq $p.InterfaceIndex -and $_.AddressFamily -eq $p.AddressFamily -and $_.DestinationPrefix -in @('0.0.0.0/0','0.0.0.0/1','128.0.0.0/1','::/0','::/1','8000::/1')});$hint=($r | ForEach-Object {"$($_.DestinationPrefix) via $($_.NextHop)"}) -join '; ';Write-Host ('{0}: {1} if={2} {3} [{4}]' -f ($i+1),$p.InterfaceAlias,$p.InterfaceIndex,$p.IPAddress,$hint) }
  if($All){$selected=$paths}else{ $choice=Read-Host 'Select number or A for all'; if($choice -eq 'A'){$selected=$paths}else{$k=0;if(![int]::TryParse($choice,[ref]$k) -or $k -lt 1 -or $k -gt $paths.Count){throw 'Invalid choice'};$selected=@($paths[$k-1])}}
- Say "Resolve target $Target";$targets=@([Net.Dns]::GetHostAddresses($Target) | Select-Object -Unique);if(!$targets.Count){throw 'No target addresses'};Say ($targets -join ', ')
- Section 'System DNS test (not interface-bound)' {if([Uri]::CheckHostName($Target) -eq 'Dns'){Resolve-DnsName -Name $Target}}
+ Say "Resolve target $Target"
+ $targets=@(Resolve-Target $Target | Select-Object -Unique)
+ $checks=$selected.Count*$targets.Count*($portList.Count+[int]($UdpEchoPort -gt 0))*$Attempts
+ if(!$targets.Count -or $targets.Count -gt 16 -or $checks -gt 4096){
+  throw 'Use 1..16 target addresses and at most 4096 connection attempts'
+ }
+ Say ($targets -join ', ')
+ Section 'System DNS test (not interface-bound)' {if([Uri]::CheckHostName($Target) -eq 'Dns'){Resolve-DnsName -Name $Target -QuickTimeout -DnsOnly}}
  foreach($ip in $targets){Section "System ICMP $ip" {ping.exe -n 2 -w 1000 $ip.ToString()};Section "System route $ip" {Find-NetRoute -RemoteIPAddress $ip.ToString() | Format-List}}
  foreach($p in $selected){
   Say "PATH $($p.InterfaceAlias) / $($p.IPAddress)"

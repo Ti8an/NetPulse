@@ -1,3 +1,4 @@
 @echo off
-call "%~dp0client\windows\start.bat" %*
+setlocal
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "%~dp0client\windows\windows.ps1" %*
 exit /b %errorlevel%

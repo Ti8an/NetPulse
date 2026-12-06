@@ -78,8 +78,8 @@ def main(argv=None):
             raise ValueError("Invalid probe limits")
         addresses = list(dict.fromkeys((family, address) for family, _, _, _, address in
                                        socket.getaddrinfo(target, 0, type=socket.SOCK_STREAM)))
-        if not addresses or len(addresses) > 32:
-            raise ValueError("Expected 1..32 target addresses")
+        if not 1 <= len(addresses) <= 16 or len(addresses) * len(set(ports)) * attempts > 4096:
+            raise ValueError("Use 1..16 target addresses and at most 4096 connection attempts")
         if any(ipaddress.ip_address(address[0]) in network for _, address in addresses for network in EXAMPLES):
             raise ValueError("Replace the documentation address with an authorized diagnostic target")
         session = "client-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")

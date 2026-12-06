@@ -12,12 +12,16 @@ import json
 import os
 from pathlib import Path
 import re
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISREG
+from tempfile import NamedTemporaryFile
 
 if __package__:
     from .config import VERSION
+    from .privacy import sanitize
     from .tshark import metadata
 else:
     from config import VERSION
+    from privacy import sanitize
     from tshark import metadata
 
 REQUIRED = {"UTC", "Target", "Port", "Protocol", "Status", "Ms", "GeoIP"}
@@ -26,6 +30,9 @@ FLAGS = re.compile(r"Flags \[([^]]+)\]")
 SEQ = re.compile(r"\bseq (\d+)")
 ACK = re.compile(r"\back (\d+)")
 MAX_INPUT_BYTES = 128 * 1024 * 1024
+MAX_PROBE_BYTES = 4 * 1024 * 1024
+MAX_PROBES = 20_000
+MAX_METADATA_PACKETS = 500_000
 
 
 def utc(value):
@@ -40,7 +47,7 @@ def endpoint(value):
     return ipaddress.ip_address(host), int(port)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Packet:
     stamp: datetime
     source: tuple
@@ -67,12 +74,36 @@ def packet(line):
         return None
 
 
+class ReportDataError(ValueError):
+    """Report validation message with no input contents."""
+
+
+def require_regular(path):
+    info = path.lstat()
+    if not S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ReportDataError("Report inputs must be regular files, without links or reparse points")
+    return info
+
+
 def read_text(path, max_bytes=MAX_INPUT_BYTES):
+    require_regular(path)
     with path.open("rb") as stream:
         data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError(f"{path.name} exceeds the input limit")
     return data.decode("utf-8-sig")
+
+
+def read_packets(path):
+    if require_regular(path).st_size > MAX_INPUT_BYTES:
+        raise ValueError("Text capture exceeds the input limit")
+    with path.open(encoding="utf-8-sig") as stream:
+        for index, line in enumerate(iter(lambda: stream.readline(4097), ""), 1):
+            if index > MAX_METADATA_PACKETS or len(line) > 4096:
+                raise ValueError("Text capture exceeds the metadata record limit")
+            item = packet(line)
+            if item is not None:
+                yield item
 
 
 class Capture:
@@ -93,16 +124,17 @@ class Capture:
               and read_text(status, 1024).strip() in {"0", "124"}):
             self.health = "NO_KERNEL_DROPS_REPORTED"
         if packet_file is None:
-            packets = (item for line in read_text(path / "capture.txt").splitlines()
-                       if (item := packet(line)) is not None)
+            packets = read_packets(path / "capture.txt")
         else:
             self.health = "IMPORTED_UNVERIFIED"
+            require_regular(packet_file)
             packets = (Packet(*fields) for fields in metadata(packet_file))
         self.packets = sorted(packets, key=lambda item: item.stamp)
         self.stamps = [item.stamp for item in self.packets]
 
     def window(self, start, end):
-        return self.packets[bisect_left(self.stamps, start):bisect_right(self.stamps, end)]
+        first, last = bisect_left(self.stamps, start), bisect_right(self.stamps, end)
+        return self.packets[first:last] if last - first <= 4096 else None
 
 
 def assess(row, capture=None, source_override=None, tolerance=2, ssh_ports=(22,)):
@@ -113,6 +145,7 @@ def assess(row, capture=None, source_override=None, tolerance=2, ssh_ports=(22,)
     protocol, status = row["Protocol"], row["Status"]
     if not 1 <= port <= 65535 or not 0 <= duration <= 86_400_000 or protocol not in {"TCP", "UDP"}:
         raise ValueError("Invalid probe port, duration or protocol")
+    row.update(Port=str(port), Ms=str(duration))
     row.update(Confidence="Inconclusive", Assessment="Probe does not establish a cause",
                Correlation="Not tested", CaptureHealth=capture.health if capture else "Not tested",
                Inbound=0, Outbound=0, SYN=0, SYN_ACK=0, ACK=0, RST=0, FIN=0, SYN_retransmissions=0)
@@ -136,8 +169,11 @@ def assess(row, capture=None, source_override=None, tolerance=2, ssh_ports=(22,)
     if started - spread < capture.start or finished + spread > capture.end:
         row["Correlation"] = "Incomplete time coverage"
         return row
-    events = [item for item in capture.window(started - spread, finished + spread)
-              if item.protocol == protocol]
+    window = capture.window(started - spread, finished + spread)
+    if window is None:
+        row["Correlation"] = "Packet window exceeds analysis limit"
+        return row
+    events = [item for item in window if item.protocol == protocol]
     inbound = [item for item in events if item.source[0] == source and item.destination[1] == port]
     initial = [item for item in inbound if protocol == "UDP" or ("S" in item.flags and "." not in item.flags)]
     if protocol == "TCP" and port in ssh_ports:
@@ -180,15 +216,20 @@ def assess(row, capture=None, source_override=None, tolerance=2, ssh_ports=(22,)
 
 
 def probes(path, mode=None):
-    if path.stat().st_size > MAX_INPUT_BYTES:
-        raise ValueError("Probe CSV exceeds the input limit")
+    if require_regular(path).st_size > MAX_PROBE_BYTES:
+        raise ReportDataError("Probe CSV exceeds the input limit")
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
-        if not REQUIRED.issubset(reader.fieldnames or ()) or len(set(reader.fieldnames)) != len(reader.fieldnames):
-            raise ValueError("Probe CSV has missing or duplicate columns")
-        rows = list(reader)
-    if not rows or any(None in row or None in row.values() for row in rows):
-        raise ValueError("Probe CSV contains no probes or malformed rows")
+        fields = reader.fieldnames or []
+        if not REQUIRED.issubset(fields) or len(set(fields)) != len(fields) or len(fields) > 40:
+            raise ReportDataError("Probe CSV has missing, duplicate or excessive columns")
+        rows = []
+        for row in reader:
+            if len(rows) >= MAX_PROBES or None in row or None in row.values():
+                raise ReportDataError("Probe CSV contains malformed rows or exceeds the record limit")
+            rows.append(row)
+    if not rows:
+        raise ReportDataError("Probe CSV contains no probes")
     for row in rows:
         row["Mode"] = mode or row.get("Mode") or "UNSPECIFIED"
     return rows
@@ -207,7 +248,7 @@ def table(rows, fields):
     return f"<div class='scroll'><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
 
 
-def render(rows, inventories):
+def render(rows, inventories, sanitized=False):
     counts = summary(rows)
     groups = defaultdict(list)
     for row in rows:
@@ -221,8 +262,11 @@ def render(rows, inventories):
     )
     inventory = "".join(f"<details><summary>{escape(name)}</summary><pre>{escape(body)}</pre></details>"
                         for name, body in inventories)
+    label = ("Sharing export. Address labels are scoped to this export. The timeline shows relative timing."
+             if sanitized else "Private local report. Contains diagnostic details.")
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NetPulse report</title>
 <style>
@@ -232,7 +276,7 @@ body {{max-width:90rem;margin:auto;padding:2rem}}
 th,td {{padding:.55rem;border-bottom:1px solid #888;text-align:left;white-space:nowrap}}
 meter {{width:12rem}} details {{margin:1rem 0}}
 </style>
-<h1>NetPulse diagnostic report</h1>
+<h1>NetPulse diagnostic report</h1><p>{label}</p>
 <h2>Executive summary</h2>
 <p>{len(rows)} probes. Capture quality: {escape(', '.join(sorted({row['CaptureHealth'] for row in rows})))}.</p>
 <h2>Availability by mode and port</h2>{table(counts, ('Mode','Port','Protocol','Status','Count'))}
@@ -255,6 +299,19 @@ def csv_value(value):
     return value
 
 
+def write_report(destination, writer, encoding="utf-8"):
+    staged = None
+    try:
+        with NamedTemporaryFile("w", dir=destination.parent, prefix=".netpulse-",
+                                encoding=encoding, newline="", delete=False) as stream:
+            staged = Path(stream.name)
+            writer(stream)
+        staged.replace(destination)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"NetPulse {VERSION}")
@@ -269,6 +326,7 @@ def main(argv=None):
     parser.add_argument("--ssh-port", type=int, action="append", default=[],
                         help="Additional SSH service port requiring an exact client source port")
     parser.add_argument("--clock-tolerance", type=float, default=2)
+    parser.add_argument("--sanitized", action="store_true", help="Export allowlisted, pseudonymized data for sharing")
     parser.add_argument("-o", "--output", type=Path, default=Path("combined.csv"))
     args = parser.parse_intermixed_args(argv)
     if args.output.suffix.lower() not in {"", ".csv"}:
@@ -285,33 +343,47 @@ def main(argv=None):
         groups = [(args.client_csv, "DIRECT" if args.vpn else None, args.capture_dir, args.source_ip, args.packet_file)]
         if args.vpn:
             groups.append((args.vpn, "VPN", args.vpn_capture, args.vpn_source_ip, args.vpn_packet_file))
-        inputs = {path.resolve() for source, _, capture_path, _, _ in groups
-                  for path in (source, source.parent / "client.txt", *(capture_path.iterdir() if capture_path else ()))}
+        inputs = {path.resolve() for source, _, _, _, _ in groups
+                  for path in (source, source.parent / "client.txt")}
+        capture_dirs = {path.resolve() for _, _, path, _, _ in groups if path}
         inputs.update(path.resolve() for path in (args.packet_file, args.vpn_packet_file) if path)
         outputs = {args.output.with_suffix(suffix).resolve() for suffix in (".csv", ".html", ".json")}
-        if outputs & inputs:
-            raise ValueError("Report output would overwrite a diagnostic input")
+        if outputs & inputs or any(output.parent in capture_dirs for output in outputs):
+            raise ReportDataError("Report output would overwrite a diagnostic input")
         rows, inventories = [], []
         for source, mode, capture_path, override, packet_file in groups:
             capture = Capture(capture_path, packet_file) if capture_path else None
             rows.extend(assess(row, capture, override, args.clock_tolerance, (22, *args.ssh_port))
                         for row in probes(source, mode))
+            if args.sanitized:
+                continue
             for base, filename in ((source.parent, "client.txt"), (capture_path, "server.txt")):
                 if base and (base / filename).is_file():
                     inventories.append((f"{mode or 'Primary'} {filename}",
                                         read_text(base / filename, 4 * 1024 * 1024)))
+        if args.sanitized:
+            rows = list(sanitize(rows, utc))
         args.output.parent.mkdir(parents=True, exist_ok=True)
         fields = list(dict.fromkeys(key for row in rows for key in row))
-        rendered = render(rows, inventories)
-        args.output.with_suffix(".json").write_text(json.dumps({"summary": summary(rows), "probes": rows},
-                                                                ensure_ascii=False, indent=2), encoding="utf-8")
-        args.output.with_suffix(".html").write_text(rendered, encoding="utf-8")
-        with args.output.with_suffix(".csv").open("w", encoding="utf-8-sig", newline="") as stream:
+
+        def write_csv(stream):
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
             writer.writerows({key: csv_value(value) for key, value in row.items()} for row in rows)
-    except (OSError, ValueError, csv.Error, OverflowError) as error:
-        parser.exit(2, f"NetPulse report: {error}\n")
+
+        write_report(args.output.with_suffix(".json"), lambda stream: json.dump(
+            {"sanitized": args.sanitized, "summary": summary(rows), "probes": rows},
+            stream, ensure_ascii=False, indent=2))
+        write_report(args.output.with_suffix(".html"), lambda stream: stream.write(
+            render(rows, inventories, args.sanitized)))
+        write_report(args.output.with_suffix(".csv"), write_csv, encoding="utf-8-sig")
+    except (OSError, ValueError, csv.Error, OverflowError, RuntimeError) as error:
+        if isinstance(error, ReportDataError):
+            parser.exit(2, f"NetPulse report: {error}\n")
+        if isinstance(error, OSError):
+            name = Path(error.filename).name if error.filename else "report data"
+            parser.exit(2, f"NetPulse report: {name}: file operation failed ({error.errno})\n")
+        parser.exit(2, f"NetPulse report: invalid or unsupported report data ({type(error).__name__})\n")
     print(f"NetPulse report written to {args.output.with_suffix('.html')}")
 
 

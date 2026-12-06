@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -u
+set -u -o pipefail
 umask 077
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || exit 1
@@ -7,7 +7,7 @@ mode=${1:-snapshot}
 if (($#)); then shift; fi
 
 usage() {
-    echo 'NetPulse Linux: snapshot | capture [CLIENT_IP SECONDS PORTS_CSV] | udp-echo BIND_IP PORT CLIENT_IP [TOKEN] SECONDS'
+    echo 'NetPulse Linux: snapshot | capture [CLIENT_IP SECONDS PORTS_CSV] | udp-echo BIND_IP PORT CLIENT_IP SECONDS'
     echo 'For configured capture copy config/config.example.json to config/config.json; an explicit client is required.'
 }
 
@@ -31,7 +31,11 @@ case "$mode" in
         format=${NETPULSE_CAPTURE_FORMAT:-text}
         case "$format" in
             text) capture_name=capture.txt; capture_args=(-S -tttt -l);;
-            pcap) capture_name=capture.pcap; capture_args=(-U -w -);;
+            pcap)
+                [[ ${NETPULSE_ALLOW_PCAP:-0} == 1 ]] || { echo 'Set NETPULSE_ALLOW_PCAP=1 to authorize binary packet capture' >&2; exit 2; }
+                capture_name=capture.pcap
+                capture_args=(-U -w -)
+                ;;
             *) echo 'NETPULSE_CAPTURE_FORMAT must be text or pcap' >&2; exit 2;;
         esac
         client=$1
@@ -61,7 +65,10 @@ print(address)
             filter+="${filter:+ or }port $((10#$p))"
         done
         ;;
-    udp-echo) (( $# == 4 || $# == 5 )) || { usage; exit 2; };;
+    udp-echo)
+        (($# == 4)) || { usage; exit 2; }
+        [[ ${NETPULSE_ALLOW_UDP_ECHO:-0} == 1 ]] || { echo 'Set NETPULSE_ALLOW_UDP_ECHO=1 to enable the experimental responder' >&2; exit 2; }
+        ;;
     -h|--help) usage; exit 0;;
     *) usage; exit 2;;
 esac
@@ -89,7 +96,7 @@ log() {
 run() {
     local rc=0 start=$SECONDS
     log INFO "START $*"
-    "$@" || rc=$?
+    timeout --signal=TERM --kill-after=2 10 "$@" || rc=$?
     log INFO "END $* rc=$rc duration_seconds=$((SECONDS-start))"
 }
 child=
@@ -137,7 +144,7 @@ case "$mode" in
                     log INFO "UNAVAILABLE $cmd"
                 fi
             done
-        } 2>&1 | tee "$out/server.txt" || exit 1
+        } 2>&1 | (ulimit -f 4096; exec tee "$out/server.txt") || exit 1
         ;;
     capture)
         printf '%s\n' "$client" > "$out/client-ip.txt" || exit 1
@@ -158,12 +165,9 @@ case "$mode" in
         fi
         ;;
     udp-echo)
-        if (($# == 5)); then
-            export NETPULSE_ECHO_TOKEN=$4
-            set -- "$1" "$2" "$3" "$5"
-        fi
-        python3 "$root/server/linux/udp_echo.py" "$@" &
+        python3 "$root/server/linux/udp_echo.py" "$@" > "$out/udp-echo.log" 2>&1 &
         child=$!
+        log INFO "UDP responder starting; readiness and bind errors are in udp-echo.log"
         wait_for_child
         if ((rc)); then
             log ERROR "UDP echo stopped rc=$rc duration_seconds=$((SECONDS-started))"

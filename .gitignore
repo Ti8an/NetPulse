@@ -4,6 +4,8 @@
 !.env.example
 /config/config.json
 /config/local.json
+/config/private/
+/config/secrets/
 *.local.json
 *.local.yaml
 *.local.yml
@@ -15,8 +17,9 @@
 *.ppk
 *.crt
 *.cer
-id_rsa
-id_ed25519
+id_rsa*
+id_ed25519*
+.ssh/
 secrets.json
 credentials.json
 credentials/
@@ -47,6 +50,7 @@ dpi-server-20*/
 *.pcap
 *.pcap.*
 *.pcapng
+*.pcapng.*
 *.cap
 *.etl
 *.etl.*
@@ -63,6 +67,7 @@ inventory.txt
 client.txt
 client.json
 server.txt
+server.json
 capture.txt
 capture-stderr.txt
 *.log
@@ -118,3 +123,9 @@ $RECYCLE.BIN/
 *.db
 *.sqlite
 *.sqlite3
+
+backup/
+backups/
+*.har
+*.kdbx
+*.mobileconfig

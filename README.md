@@ -94,7 +94,7 @@ Find the private session directory in the journal and check that `capture-stderr
 
 ## Packet Capture
 
-The default Linux capture is decoded tcpdump metadata. To capture binary PCAP explicitly, set `NETPULSE_CAPTURE_FORMAT=pcap` in the capture process environment, or add `--setenv=NETPULSE_CAPTURE_FORMAT=pcap` to the transient unit command. Limited snapshots can still include application bytes. The file limit applies per capture file. A hard exit or a missing completion marker leaves quality unverified.
+The default Linux capture is decoded tcpdump metadata. To capture binary PCAP explicitly, set both `NETPULSE_CAPTURE_FORMAT=pcap` and `NETPULSE_ALLOW_PCAP=1` in the capture process environment, or add `--setenv=NETPULSE_CAPTURE_FORMAT=pcap --setenv=NETPULSE_ALLOW_PCAP=1` to the transient unit command. Limited snapshots can still include application bytes. The file limit applies per capture file. A hard exit or a missing completion marker leaves quality unverified.
 
 Use `--packet-file` for a local PCAP or PCAPNG with matching capture metadata and `--vpn-packet-file` with `--vpn-capture` for a second import. Imported captures have unverified completeness. Automatic Windows Pktmon capture is planned.
 
@@ -108,7 +108,7 @@ Run the same ports and settings in DIRECT and VPN mode on a comparable schedule.
 
 ## Controlled Network Experiments
 
-The experimental UDP echo binds one address and accepts bounded, token-authenticated messages from one specified client. Use a dedicated free port. Set `NETPULSE_ECHO_TOKEN` locally for both processes, avoid putting the token on the command line, and restrict access to the authorized network. HTTP/TLS filtering experiments are planned.
+The experimental UDP echo binds one address and accepts bounded, token-authenticated messages from one specified client. Use a dedicated free port. Set `NETPULSE_ECHO_TOKEN` locally for both processes, set `NETPULSE_ALLOW_UDP_ECHO=1` on Linux, and pass `-ConfirmUdpEcho` on Windows. The Linux positional token argument has been removed. Keep the token out of command history and restrict access to the authorized network. HTTP/TLS filtering experiments are planned.
 
 ## HTML Reports
 
@@ -118,7 +118,7 @@ python compare.py direct-probes.csv direct-server --source-ip 198.51.100.9 \
   -o results/session/combined.csv
 ```
 
-Use actual session paths and addresses. Omit the server capture arguments to report client observations alone. The three exports share the output basename. The HTML embeds its styles and escapes diagnostic text. Confidence labels distinguish Confirmed, Likely, Possible, Inconclusive and Not tested. Current heuristics use Confirmed for client outcomes and Possible for scoped candidates. Likely requires independent evidence.
+Use actual session paths and addresses. Omit the server capture arguments to report client observations alone. The three exports share the output basename. Add `--sanitized` and choose a separate basename when preparing files for sharing. The HTML embeds its styles and escapes diagnostic text. Confidence labels distinguish Confirmed, Likely, Possible, Inconclusive and Not tested. Current heuristics use Confirmed for client outcomes and Possible for scoped candidates. Likely requires independent evidence.
 
 ## Troubleshooting
 
@@ -130,7 +130,7 @@ TCP timeouts and DIRECT/VPN differences have multiple possible causes. Text corr
 
 ## Security and Privacy
 
-NetPulse reads configuration and diagnostics without changing firewall, SSH, VPN, routes, DNS or existing services. Reports, captures and inventory may reveal private details. Store them in a restricted directory and review before sharing. External IP lookup is opt-in. Reports and captures stay local until you move them. See [SECURITY.md](SECURITY.md).
+NetPulse reads configuration and diagnostics without changing firewall, SSH, VPN, routes, DNS or existing services. Reports, captures and inventory may reveal private details. Store them in a restricted directory and review before sharing. External IP lookup is opt-in. Reports and captures stay local until you move them. See [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md).
 
 ## Roadmap
 

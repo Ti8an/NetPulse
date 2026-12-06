@@ -57,7 +57,11 @@ def validate(value, schema, field="config"):
 def load_config(path=LOCAL_CONFIG):
     path = Path(path)
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("Configuration exceeds 64 KiB")
+        value = json.loads(raw.decode("utf-8-sig"))
     except FileNotFoundError:
         raise ValueError("Copy config/config.example.json to config/config.json and set your authorized target.") from None
     schema = json.loads((ROOT / "config/config.schema.json").read_text(encoding="utf-8"))
@@ -67,7 +71,9 @@ def load_config(path=LOCAL_CONFIG):
         try:
             if "%" in client:
                 raise ValueError
-            ipaddress.ip_address(client)
+            address = ipaddress.ip_address(client)
+            if address.is_unspecified or address.is_multicast:
+                raise ValueError
         except ValueError:
             raise ValueError("server.allowed_clients must contain unscoped IP addresses") from None
     output = Path(value["output_directory"])
