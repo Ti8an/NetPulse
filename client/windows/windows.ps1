@@ -57,7 +57,7 @@ $geos=New-Object 'System.Collections.Generic.List[object]'
 function Say($message,$level='INFO'){
  if($levels[$level] -lt $levels[$LogLevel]){return}
  $line='[{0:o}] {1} NetPulse/windows mode={2} session={3} {4}' -f [DateTime]::UtcNow,$level,$Mode,$session,$message
- Write-Host $line
+ Write-Information -InformationAction Continue -MessageData $line
  Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8
 }
 function Section($name,[scriptblock]$action){
@@ -66,13 +66,13 @@ function Section($name,[scriptblock]$action){
  try {
   $result=& $action | Out-String -Width 240
   if($levels.INFO -ge $levels[$LogLevel]){
-   Write-Host $result
+   Write-Information -InformationAction Continue -MessageData $result
    Add-Content -LiteralPath $logPath -Value $result -Encoding UTF8
   }
   Say "DONE $name duration_ms=$($timer.ElapsedMilliseconds)"
  } catch {Say "ERROR $name duration_ms=$($timer.ElapsedMilliseconds) $($_.Exception.Message)" 'ERROR'}
 }
-function New-BoundSocket($path,$kind){
+function Open-BoundSocket($path,$kind){
  $addr=[Net.IPAddress]::Parse($path.IPAddress)
  if($kind -eq 'TCP'){$s=[Net.Sockets.Socket]::new($addr.AddressFamily,[Net.Sockets.SocketType]::Stream,[Net.Sockets.ProtocolType]::Tcp)}
  else {$s=[Net.Sockets.Socket]::new($addr.AddressFamily,[Net.Sockets.SocketType]::Dgram,[Net.Sockets.ProtocolType]::Udp)}
@@ -104,7 +104,7 @@ function Get-Geo($path){
   $ips=@(Resolve-Target $name | Where-Object AddressFamily -eq $family)
   if(!$ips.Count -or $ips.Count -gt 8){throw 'Expected 1..8 Geo DNS addresses for the selected family'}
   $last=''; foreach($ip in $ips){
-   try{$s=New-BoundSocket $path TCP; Connect-Bounded $s $ip 443; break}catch{$last="$_";if($s){$s.Dispose()};$s=$null}
+   try{$s=Open-BoundSocket -Path $path -Kind TCP; Connect-Bounded -S $s -Ip $ip -Port 443; break}catch{$last="$_";if($s){$s.Dispose()};$s=$null}
   }
   if(!$s){throw "Geo connect failed: $last"}
   $net=[Net.Sockets.NetworkStream]::new($s,$false);$net.ReadTimeout=8000;$net.WriteTimeout=8000
@@ -149,7 +149,7 @@ function Probe($path,$ip,$port,$kind,$geo,$attempt){
  $s=$null;$local='';$detail='';$status='ERROR';$phase='BIND';$stamp=[DateTime]::UtcNow.ToString('o');$sw=[Diagnostics.Stopwatch]::StartNew()
  Say "TRY $kind $($path.IPAddress) -> ${ip}:$port #$attempt"
  try{
-  $s=New-BoundSocket $path $kind;$local=$s.LocalEndPoint.ToString();$phase='CONNECT';Connect-Bounded $s $ip $port;$local=$s.LocalEndPoint.ToString()
+  $s=Open-BoundSocket -Path $path -Kind $kind;$local=$s.LocalEndPoint.ToString();$phase='CONNECT';Connect-Bounded -S $s -Ip $ip -Port $port;$local=$s.LocalEndPoint.ToString()
   if($kind -eq 'TCP'){$status='OPEN'}else{
    $phase='UDP_ECHO';$msg='NETPULSE1:'+$EchoToken+':'+[Guid]::NewGuid().ToString('N');$bytes=[Text.Encoding]::ASCII.GetBytes($msg);[void]$s.Send($bytes);$buffer=New-Object byte[] 512;$n=$s.Receive($buffer);if([Text.Encoding]::ASCII.GetString($buffer,0,$n) -ceq $msg){$status='UDP_CONFIRMED'}else{$status='UDP_UNEXPECTED_REPLY'}
   }
@@ -175,7 +175,7 @@ try{
  $paths=@(Get-NetIPAddress | Where-Object { $a=$_; $connected=@($ifs | Where-Object {$_.InterfaceIndex -eq $a.InterfaceIndex -and $_.AddressFamily -eq $a.AddressFamily}); $a.AddressState -eq 'Preferred' -and $connected.Count -gt 0 -and $a.IPAddress -notmatch '^(127\.|169\.254\.|::1$|fe[89ab][0-9a-f]:|0\.0\.0\.0$|::$)' } | Sort-Object InterfaceIndex,AddressFamily,IPAddress)
  if(!$paths.Count){throw 'No connected usable source addresses found'}
  Say 'Candidate paths (not proof of Internet access):'
- for($i=0;$i -lt $paths.Count;$i++){ $p=$paths[$i];$r=@($routes | Where-Object {$_.InterfaceIndex -eq $p.InterfaceIndex -and $_.AddressFamily -eq $p.AddressFamily -and $_.DestinationPrefix -in @('0.0.0.0/0','0.0.0.0/1','128.0.0.0/1','::/0','::/1','8000::/1')});$hint=($r | ForEach-Object {"$($_.DestinationPrefix) via $($_.NextHop)"}) -join '; ';Write-Host ('{0}: {1} if={2} {3} [{4}]' -f ($i+1),$p.InterfaceAlias,$p.InterfaceIndex,$p.IPAddress,$hint) }
+ for($i=0;$i -lt $paths.Count;$i++){ $p=$paths[$i];$r=@($routes | Where-Object {$_.InterfaceIndex -eq $p.InterfaceIndex -and $_.AddressFamily -eq $p.AddressFamily -and $_.DestinationPrefix -in @('0.0.0.0/0','0.0.0.0/1','128.0.0.0/1','::/0','::/1','8000::/1')});$hint=($r | ForEach-Object {"$($_.DestinationPrefix) via $($_.NextHop)"}) -join '; ';Write-Information -InformationAction Continue -MessageData ('{0}: {1} if={2} {3} [{4}]' -f ($i+1),$p.InterfaceAlias,$p.InterfaceIndex,$p.IPAddress,$hint) }
  if($All){$selected=$paths}else{ $choice=Read-Host 'Select number or A for all'; if($choice -eq 'A'){$selected=$paths}else{$k=0;if(![int]::TryParse($choice,[ref]$k) -or $k -lt 1 -or $k -gt $paths.Count){throw 'Invalid choice'};$selected=@($paths[$k-1])}}
  Say "Resolve target $Target"
  $targets=@(Resolve-Target $Target | Select-Object -Unique)
@@ -192,7 +192,7 @@ try{
   Say "GEO $($geo.Status) IP=$($geo.PublicIP) country=$($geo.Country) org=$($geo.Org)";$geos.Add([pscustomobject]@{Interface=$p.InterfaceAlias;IfIndex=$p.InterfaceIndex;Source=$p.IPAddress;PublicIP=$geo.PublicIP;Country=$geo.Country;Org=$geo.Org;Status=$geo.Status;Peer=$geo.Peer})
   $same=@($targets | Where-Object AddressFamily -eq ([Net.IPAddress]::Parse($p.IPAddress)).AddressFamily)
   if(!$same.Count){Say 'SKIP target: no address of matching family';continue}
-  foreach($ip in $same){Section "Constrained route $ip via $($p.IPAddress)" {Find-NetRoute -RemoteIPAddress $ip.ToString() -InterfaceIndex $p.InterfaceIndex -LocalIPAddress $p.IPAddress | Format-List};foreach($port in $portList){for($a=1;$a -le $Attempts;$a++){Probe $p $ip $port TCP $geo $a;if($IntervalSeconds -and $a -lt $Attempts){Start-Sleep -Seconds $IntervalSeconds}}};if($UdpEchoPort){for($a=1;$a -le $Attempts;$a++){Probe $p $ip $UdpEchoPort UDP $geo $a}}else{Say 'UDP NOT TESTED: use dedicated echo mode; silence is not proof of filtering.'}}
+  foreach($ip in $same){Section "Constrained route $ip via $($p.IPAddress)" {Find-NetRoute -RemoteIPAddress $ip.ToString() -InterfaceIndex $p.InterfaceIndex -LocalIPAddress $p.IPAddress | Format-List};foreach($port in $portList){for($a=1;$a -le $Attempts;$a++){Probe -Path $p -Ip $ip -Port $port -Kind TCP -Geo $geo -Attempt $a;if($IntervalSeconds -and $a -lt $Attempts){Start-Sleep -Seconds $IntervalSeconds}}};if($UdpEchoPort){for($a=1;$a -le $Attempts;$a++){Probe -Path $p -Ip $ip -Port $UdpEchoPort -Kind UDP -Geo $geo -Attempt $a}}else{Say 'UDP NOT TESTED: use dedicated echo mode; silence is not proof of filtering.'}}
  }
  Section 'Results' {$rows | Format-Table Interface,Source,Target,Port,Protocol,Attempt,Status,Ms -AutoSize}
 }catch{
