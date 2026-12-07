@@ -64,6 +64,34 @@ python core/netpulse/probe.py --mode DIRECT
 
 Выберите исходный интерфейс или используйте `-All`. Настройки можно задать через `-Config`, `-Target`, `-Ports`, `-IntervalSeconds` и `-LogLevel`. Опция `-Geo` разрешает HTTPS-запрос к `ipinfo.io` через выбранный интерфейс. Сервис видит внешний IP этого соединения.
 
+## TCP-проверка между двумя Linux-хостами
+
+На сервере и на машине, где формируете отчёт, задайте `CLIENT_IP` как IP
+клиента, видимый серверу. На клиенте задайте `SERVER_IP` как адрес сервера.
+
+```bash
+sudo bash linux.sh capture "$CLIENT_IP" 60 443,8443
+```
+
+Подождите минимум две секунды после начала прослушивания tcpdump, затем
+запустите проверку на Linux-клиенте. Часы обоих хостов должны быть синхронизированы.
+
+```bash
+bash linux.sh probe --target "$SERVER_IP" --ports 443 8443 --mode DIRECT --duration-seconds 30 -o results/linux-direct.csv
+```
+
+После окончания захвата скопируйте его каталог на машину, где формируете
+отчёт. В команде укажите фактический путь к каталогу.
+
+```bash
+python3 compare.py results/linux-direct.csv /path/to/server-capture --source-ip "$CLIENT_IP" -o results/linux-report.csv
+```
+
+Клиент использует системный маршрут. Для сравнения подключите VPN, повторите
+проверку с `--mode VPN` и сохраните её в другой CSV. Запустите отдельный захват
+для IP клиента, видимого через VPN, затем передайте оба прогона в `compare.py`
+с помощью `--vpn`, `--vpn-capture` и `--vpn-source-ip`.
+
 ## Сервер Linux
 
 ```bash
