@@ -68,24 +68,25 @@ Replace the example address before running. Select a source interface interactiv
 ## Linux-to-Linux TCP checks
 
 On the destination Linux host, start a capture for the client IP as seen by
-the server. Replace both example IPs below with the actual addresses.
+the server. Set `CLIENT_IP` to that address on the server and reporting
+machine. Set `SERVER_IP` to the destination address on the client.
 
 ```bash
-sudo bash linux.sh capture 192.168.1.20 60 443,8443
+sudo bash linux.sh capture "$CLIENT_IP" 60 443,8443
 ```
 
 Wait at least two seconds after tcpdump starts listening, then run the TCP
 checks on the client Linux host. Keep both hosts' clocks synchronized.
 
 ```bash
-bash linux.sh probe --target 192.168.1.10 --ports 443 8443 --mode DIRECT --duration-seconds 30 -o results/linux-direct.csv
+bash linux.sh probe --target "$SERVER_IP" --ports 443 8443 --mode DIRECT --duration-seconds 30 -o results/linux-direct.csv
 ```
 
 Copy the server capture directory to the reporting machine after the capture
 finishes. Use its actual path in the report command.
 
 ```bash
-python3 compare.py results/linux-direct.csv /path/to/server-capture --source-ip 192.168.1.20 -o results/linux-report.csv
+python3 compare.py results/linux-direct.csv /path/to/server-capture --source-ip "$CLIENT_IP" -o results/linux-report.csv
 ```
 
 The client uses the system route. To compare with VPN, repeat with the VPN

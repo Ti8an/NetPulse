@@ -66,25 +66,25 @@ python core/netpulse/probe.py --mode DIRECT
 
 ## TCP-проверка между двумя Linux-хостами
 
-На сервере запустите захват для IP клиента, который виден серверу. Замените
-оба IP в примерах на реальные адреса.
+На сервере и на машине, где формируете отчёт, задайте `CLIENT_IP` как IP
+клиента, видимый серверу. На клиенте задайте `SERVER_IP` как адрес сервера.
 
 ```bash
-sudo bash linux.sh capture 192.168.1.20 60 443,8443
+sudo bash linux.sh capture "$CLIENT_IP" 60 443,8443
 ```
 
 Подождите минимум две секунды после начала прослушивания tcpdump, затем
 запустите проверку на Linux-клиенте. Часы обоих хостов должны быть синхронизированы.
 
 ```bash
-bash linux.sh probe --target 192.168.1.10 --ports 443 8443 --mode DIRECT --duration-seconds 30 -o results/linux-direct.csv
+bash linux.sh probe --target "$SERVER_IP" --ports 443 8443 --mode DIRECT --duration-seconds 30 -o results/linux-direct.csv
 ```
 
 После окончания захвата скопируйте его каталог на машину, где формируете
 отчёт. В команде укажите фактический путь к каталогу.
 
 ```bash
-python3 compare.py results/linux-direct.csv /path/to/server-capture --source-ip 192.168.1.20 -o results/linux-report.csv
+python3 compare.py results/linux-direct.csv /path/to/server-capture --source-ip "$CLIENT_IP" -o results/linux-report.csv
 ```
 
 Клиент использует системный маршрут. Для сравнения подключите VPN, повторите
